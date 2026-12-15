@@ -17,7 +17,8 @@ USAGE_KEYS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_t
 
 def transcript_path(session_id):
     session_id = str(uuid.UUID(session_id))  # a session id is a UUID; anything else is rejected
-    matches = glob.glob(os.path.expanduser("~/.claude/projects/*/" + session_id + ".jsonl"))
+    root = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    matches = glob.glob(os.path.join(root, "projects", "*", session_id + ".jsonl"))
     if len(matches) != 1:
         raise ValueError("CONTEXT_TRANSCRIPT_NOT_FOUND")
     return matches[0]
@@ -33,11 +34,11 @@ def used_tokens(path):
     """
     with open(path, "rb") as stream:
         stream.seek(0, os.SEEK_END)
-        start = max(0, stream.tell() - TAIL_BYTES)
+        start = max(0, stream.tell() - TAIL_BYTES - 1)
         stream.seek(start)
         lines = stream.read().split(b"\n")
     if start:
-        del lines[0]  # the tail starts inside a row
+        del lines[0]  # the byte before the tail decides: a newline leaves an empty piece, else a partial row
     for raw in reversed(lines):
         if not raw.strip():
             continue  # an empty line; there is always one after the final newline

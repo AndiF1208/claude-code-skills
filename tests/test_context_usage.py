@@ -1,8 +1,9 @@
+import io
 import json
 import os
 import sys
-import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "skills", "context-handoff"))
 import context_usage  # noqa: E402
@@ -14,41 +15,52 @@ def assistant(usage=USAGE, model="claude-x", **extra):
     return {"type": "assistant", "message": {"model": model, "usage": usage}, **extra}
 
 
-class UsedTokensTest(unittest.TestCase):
-    def run_rows(self, *rows):
-        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
-            for row in rows:
-                f.write(row if isinstance(row, str) else json.dumps(row))
-                f.write("\n")
-        self.addCleanup(os.unlink, f.name)
-        return context_usage.used_tokens(f.name)
+def transcript(*rows):
+    return b"".join((r if isinstance(r, str) else json.dumps(r)).encode() + b"\n" for r in rows)
 
-    def assertCode(self, code, *rows):
+
+class UsedTokensTest(unittest.TestCase):
+    def used(self, data):
+        # In memory: the tests write no files and run in a read-only sandbox.
+        with mock.patch("builtins.open", return_value=io.BytesIO(data)):
+            return context_usage.used_tokens("transcript.jsonl")
+
+    def assertCode(self, code, data):
         with self.assertRaises(ValueError) as ctx:
-            self.run_rows(*rows)
+            self.used(data)
         self.assertEqual(str(ctx.exception), code)
 
     def test_newest_assistant_row_is_summed(self):
         old = assistant({**USAGE, "input_tokens": 1})
-        self.assertEqual(self.run_rows(old, assistant(), {"type": "user", "message": {"content": "hi"}}), 65)
+        self.assertEqual(self.used(transcript(old, assistant(), {"type": "user", "message": {"content": "hi"}})), 65)
 
     def test_sidechain_and_synthetic_rows_are_skipped(self):
         side = assistant({**USAGE, "input_tokens": 999}, isSidechain=True)
-        synthetic = assistant(model="<synthetic>")
-        self.assertEqual(self.run_rows(assistant(), side, synthetic), 65)
+        self.assertEqual(self.used(transcript(assistant(), side, assistant(model="<synthetic>"))), 65)
 
     def test_compaction_boundary_gives_no_reading(self):
         self.assertCode("CONTEXT_POST_COMPACTION_SAMPLE_PENDING",
-                        assistant(), {"type": "system", "subtype": "compact_boundary"})
+                        transcript(assistant(), {"type": "system", "subtype": "compact_boundary"}))
 
     def test_damaged_row_gives_no_reading(self):
-        self.assertCode("CONTEXT_ROW_UNREADABLE", assistant(), '{"type": "assist')
+        self.assertCode("CONTEXT_ROW_UNREADABLE", transcript(assistant(), '{"type": "assist'))
 
     def test_boolean_is_not_a_count(self):
-        self.assertCode("CONTEXT_SAMPLE_INVALID", assistant({**USAGE, "output_tokens": True}))
+        self.assertCode("CONTEXT_SAMPLE_INVALID", transcript(assistant({**USAGE, "output_tokens": True})))
 
     def test_no_assistant_row(self):
-        self.assertCode("CONTEXT_SAMPLE_NOT_FOUND", {"type": "user", "message": {"content": "hi"}})
+        self.assertCode("CONTEXT_SAMPLE_NOT_FOUND", transcript({"type": "user", "message": {"content": "hi"}}))
+
+    def test_row_starting_exactly_at_tail_boundary_is_kept(self):
+        newest = transcript(assistant())
+        data = transcript(assistant({**USAGE, "input_tokens": 1})) + newest
+        with mock.patch.object(context_usage, "TAIL_BYTES", len(newest)):
+            self.assertEqual(self.used(data), 65)
+
+    def test_partial_row_at_tail_start_is_dropped(self):
+        data = transcript(assistant(), {"type": "user", "message": {"content": "hi"}})
+        with mock.patch.object(context_usage, "TAIL_BYTES", len(data) - 5):
+            self.assertCode("CONTEXT_SAMPLE_NOT_FOUND", data)
 
     def test_session_id_must_be_a_uuid(self):
         with self.assertRaises(ValueError):

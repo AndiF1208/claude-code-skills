@@ -20,11 +20,12 @@ If the origin answers with the real site when called directly with the right `Ho
 anyone can skip the WAF and rate limits.
 
 ```bash
-curl -sk -o /dev/null -w '%{http_code} %{size_download}\n' \
-  --resolve example.com:443:203.0.113.10 https://example.com/
+curl -s https://example.com/ | shasum -a 256
+curl -sk --resolve example.com:443:203.0.113.10 https://example.com/ | shasum -a 256
 ```
 
-A 200 with the real page size is a finding. Fix: allow only the CDN's IP ranges at the
+A 200 from the origin whose body matches the public page (same hash, or the same page
+when the content is dynamic) is a finding. Fix: allow only the CDN's IP ranges at the
 origin, or use authenticated origin pulls or a tunnel.
 
 ### 2. ORIGIN_LEAK_VIA_SIBLING (HIGH)
@@ -43,8 +44,11 @@ whose target no longer exists allows a subdomain takeover.
 
 ```bash
 dig +short CNAME docs.example.com
-curl -s https://docs.example.com/ | head -n 20   # provider "not found" page = finding
+curl -s https://docs.example.com/ | head -n 20   # provider "not found" page = candidate
 ```
+
+A provider "not found" page makes it a takeover candidate. Confirm in the provider
+account that the target is really unclaimed before reporting it as HIGH.
 
 ### 4. EXPOSED_PATH (HIGH)
 
@@ -54,8 +58,9 @@ for p in /.git/config /.env /backup.zip /db.sql /wp-config.php.bak; do
 done
 ```
 
-Single-page apps answer every path with `index.html` and status 200. Count a path as
-exposed only when the body is the file itself (for example `[core]` in `.git/config`
+Single-page apps answer every path with `index.html` and status 200. For each 200, read
+the start of the body (`curl -s "https://example.com$p" | head -c 300`) and count a path
+as exposed only when the body is the file itself (for example `[core]` in `.git/config`
 or `KEY=` lines in `.env`), not the app shell.
 
 ### 5. CERT_EXPIRED / CERT_EXPIRING (HIGH / MEDIUM)
@@ -65,9 +70,11 @@ echo | openssl s_client -connect example.com:443 -servername example.com 2>/dev/
   | openssl x509 -noout -enddate -issuer
 ```
 
-Under 14 days left is MEDIUM, expired is HIGH. Check the origin certificate too, with
-`-connect 203.0.113.10:443 -servername example.com`: CDN edge certificates renew on
-their own, while origin renewals can break silently.
+Under 14 days left is MEDIUM, expired is HIGH. If no certificate could be read, report
+that as a failed measurement, not as an expiry. Check the origin certificate too, with
+`-connect 203.0.113.10:443 -servername example.com`: CDN-managed edge certificates
+renew on their own (custom uploaded edge certificates do not), while origin renewals can
+break silently.
 
 ### 6. CDN_PROXY_OFF (HIGH / MEDIUM)
 
@@ -81,7 +88,7 @@ A domain that should be proxied but answers from the origin is a finding.
 ### 7. NO_HTTPS_REDIRECT / NO_HSTS / NO_CSP (MEDIUM)
 
 ```bash
-curl -sI http://example.com/ | grep -iE '^(HTTP|location):'
+curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' http://example.com/
 curl -sI https://example.com/ | grep -iE '^(strict-transport-security|content-security-policy):'
 ```
 
@@ -110,11 +117,14 @@ A version number (for example `nginx/1.25.3`, `PHP/8.2.1`) is a finding.
 ## Drift
 
 Save the raw results of each run as JSON, one object per domain (status codes, headers,
-certificate end date, DNS answers), for example to `audit/<date>.json`. Compare with the
-last accepted run:
+certificate end date, DNS answers), in a directory outside any repository, for example
+`~/web-audit/<date>.json`. Redact cookies, tokens and other secrets from headers before
+saving. Compare with the last accepted run; `jq` fails on invalid JSON, so check its
+exit status before trusting an empty diff:
 
 ```bash
-diff <(jq -S . audit/baseline.json) <(jq -S . audit/2026-01-31.json)
+jq -S . ~/web-audit/baseline.json > /tmp/a.json && jq -S . ~/web-audit/2026-01-31.json > /tmp/b.json \
+  && diff /tmp/a.json /tmp/b.json
 ```
 
 Any difference is reported as `[DRIFT]`, even when it breaks no rule (HSTS removed,

@@ -33,7 +33,7 @@ releases the successor, this conversation stops writing in the checkout.
 The decision point is about 60% of the context window. Measure it:
 
 ```bash
-python3 -I -B ~/.claude/skills/context-handoff/context_usage.py ${CLAUDE_SESSION_ID}
+python3 -I -B "${CLAUDE_SKILL_DIR}/context_usage.py" ${CLAUDE_SESSION_ID}
 ```
 
 It prints one JSON line from this session's own transcript, without a model request:

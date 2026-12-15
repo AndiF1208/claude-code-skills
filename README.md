@@ -10,7 +10,7 @@ Each skill is a folder containing a `SKILL.md` file with instructions and a desc
 
 | Skill | What it does | When Claude uses it |
 | --- | --- | --- |
-| [asc-submit](skills/asc-submit/SKILL.md) | Submits or resubmits iOS and macOS app versions with In-App Purchases and subscriptions through the App Store Connect API. Covers metadata, review screenshots, and post-submission verification. | When submitting an app, attaching IAPs, uploading IAP review screenshots, or fixing an App Review rejection. |
+| [asc-submit](skills/asc-submit/SKILL.md) | Submits or resubmits iOS and macOS app versions with In-App Purchases and subscriptions through the App Store Connect API (the first IAP or subscription of an app may need to be added on the version page in App Store Connect). Covers metadata, review screenshots, and post-submission verification. | When submitting an app, attaching IAPs, uploading IAP review screenshots, or fixing an App Review rejection. |
 | [web-security-audit](skills/web-security-audit/SKILL.md) | Runs read-only checks for origin exposure, WAF bypass, CDN proxy status, TLS certificate expiry, HSTS/CSP, exposed files such as `.git` and `.env`, SPF/DMARC/CAA, dangling CNAMEs, and version leaks. Reports drift against a baseline. | After DNS, CDN, or server changes; before go-live; or when reviewing the security posture of your own website. |
 | [cloudflare](skills/cloudflare/SKILL.md) | Inspects Cloudflare security settings, DNS records and proxy status, and audit logs. Makes API changes to DNS, settings, redirects, and Origin CA. | When investigating or changing Cloudflare configuration, DNS, SSL/TLS mode, proxy status, or recent configuration changes. |
 | [context-handoff](skills/context-handoff/SKILL.md) | Measures context usage and prepares a small task checkpoint so work can continue in one fresh conversation in the same project and checkout. | When a long session nears its context limit, a finished task hands over to a distinct next task, or you say “handoff now.” |
@@ -20,7 +20,7 @@ The `asc-submit` workflow covers Guideline 2.1(b) missing IAPs, `MISSING_METADAT
 
 ## Install
 
-These commands are for macOS and Linux. Copy complete skill folders so their instructions and supporting files stay together.
+These commands are for macOS and Linux. Copy complete skill folders so their instructions and supporting files stay together. `cp -R` overwrites files in an existing skill folder of the same name, so back up or rename any skill you already have with that name first.
 
 ### 1. Clone the repository
 
@@ -62,9 +62,9 @@ cp -R skills/context-handoff "$HOME/.claude/skills/"
 
 Replace `context-handoff` with any skill name from the table. To install that skill for one project, replace `$HOME/.claude/skills` with `/path/to/project/.claude/skills` in both commands.
 
-### 3. Restart your Claude Code session
+### 3. Check that the skills are available
 
-Claude Code loads skills at session start. Restart the session after installation so the new skills are available.
+Claude Code usually detects new skill folders automatically. If a skill does not appear, restart your Claude Code session.
 
 ## Usage
 
@@ -124,7 +124,7 @@ The `context-handoff` context meter sums input tokens, cache creation tokens, ca
 
 ### Does cloudflare store my API token?
 
-The `cloudflare` skill does not store your Cloudflare API token. It requires a token to authenticate requests to the Cloudflare API.
+The `cloudflare` skill does not write or store your Cloudflare API token. It reads the token from the macOS Keychain or from an environment variable set by your secret manager, and passes it to `curl` on stdin.
 
 ### Can I use these skills with other agents?
 

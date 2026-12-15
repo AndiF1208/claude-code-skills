@@ -24,10 +24,12 @@ Read token permissions: Account → Audit Logs Read; Zone → Zone Read, Zone Se
 DNS Read; resources: all zones.
 
 Never use `curl -v` or `--trace`: the `Authorization` header would end up in the output.
+The helper passes the header on stdin, so the token never appears in the process list
+(`printf` is a shell builtin). Keep shell tracing (`set -x`) off.
 
 ```bash
 API=https://api.cloudflare.com/client/v4
-cf() { curl -s -H "Authorization: Bearer $CF_TOKEN" "$API$1"; }
+cf() { printf 'Authorization: Bearer %s\n' "$CF_TOKEN" | curl -s -H @- "$API$1"; }
 ```
 
 ## Read
@@ -35,7 +37,8 @@ cf() { curl -s -H "Authorization: Bearer $CF_TOKEN" "$API$1"; }
 ```bash
 cf /user/tokens/verify | jq '.result.status'                       # "active"?
 cf '/zones?per_page=50' | jq -r '.result[] | [.name,.id,.status,.plan.name] | @tsv'
-ZONE=$(cf '/zones?name=example.com' | jq -r '.result[0].id')
+ZONE=$(cf '/zones?name=example.com' | jq -r '.result[0].id // empty')
+[ -n "$ZONE" ] || echo 'zone not found or token lacks access' >&2
 cf "/zones/$ZONE/settings" | jq -r '.result[] | [.id, (.value|tostring)] | @tsv'
 cf "/zones/$ZONE/dns_records?per_page=100" | jq -r '.result[] | [.type,.name,.content,.proxied] | @tsv'
 ACCOUNT=$(cf "/zones/$ZONE" | jq -r '.result.account.id')
@@ -44,6 +47,8 @@ cf "/accounts/$ACCOUNT/audit_logs?since=$(date -u -v-48H +%FT%TZ)&per_page=100" 
 ```
 
 (`date -v-48H` is BSD/macOS; on Linux use `date -u -d '48 hours ago' +%FT%TZ`.)
+Check `.success` is `true` in every response before using `.result`. List endpoints are paginated: when `.result_info.total_pages` is above 1, repeat with
+`&page=2`, `&page=3` and so on.
 
 ### Settings target
 
@@ -52,7 +57,7 @@ cf "/accounts/$ACCOUNT/audit_logs?since=$(date -u -v-48H +%FT%TZ)&per_page=100" 
 | `ssl` | `strict` | `flexible` leaves Cloudflare → origin **unencrypted**, the most common silent mistake |
 | `always_use_https` | `on` | otherwise HTTP stays open |
 | `min_tls_version` | `1.2` | anything lower counts as broken |
-| `automatic_https_rewrites` | `on` | prevents mixed content |
+| `automatic_https_rewrites` | `on` | reduces mixed content |
 | `development_mode` | `off` | often left on by accident; bypasses the cache |
 | `0rtt` | `off` | replay risk for GET requests |
 | `tls_1_3` | `on` | transport security |
@@ -68,21 +73,23 @@ write.
 
 ```bash
 CF_WRITE=$(security find-generic-password -s cloudflare_write_token -w)
-curl -s -X PATCH -H "Authorization: Bearer $CF_WRITE" -H 'Content-Type: application/json' \
+printf 'Authorization: Bearer %s\n' "$CF_WRITE" | curl -s -X PATCH -H @- \
+  -H 'Content-Type: application/json' \
   "$API/zones/$ZONE/settings/always_use_https" -d '{"value":"on"}'
 ```
 
 Rules that save time:
 
-- **Redirect rules need ruleset permission.** Single Redirects, Transform Rules and Bulk
-  Redirects need the token permission *Zone → Single Redirect → Edit*; without it the API
-  answers `request is not authorized`. Token permissions can only be changed in the
-  dashboard. Fallback: a Page Rule with `forwarding_url`
+- **Redirect and transform rules need their own permissions.** Single Redirects,
+  Transform Rules and Bulk Redirects each need a matching token permission (for example
+  *Zone → Single Redirect → Edit*); without it the API answers `request is not
+  authorized`. Change the token permissions in the dashboard or through the token API
+  with a token that may edit tokens. Fallback: a Page Rule with `forwarding_url`
   (`POST /zones/$ZONE/pagerules`); the Free plan allows only 3 Page Rules per zone.
 - **Origin CA certificates only for active zones.** `POST /certificates` for a zone in
-  status `pending` fails with code `1010` ("not part of your account"). It looks like a
-  permission problem but is not. Order: switch nameservers → wait for `active` → issue
-  the certificate.
+  status `pending` fails with code `1010` ("not part of your account"). The same code can
+  also mean the token lacks access to the zone, so check both. Order: switch
+  nameservers → wait for `active` → issue the certificate.
 - **`active` does not mean your resolver sees it.** Registry delegation TTLs are often
   172800 s. After a nameserver change, measure against the edge directly:
   `dig +short A example.com @<zone nameserver>` for the edge IP, then
@@ -90,8 +97,9 @@ Rules that save time:
 - **Never take the edge IP from a public resolver** (1.1.1.1, 8.8.8.8) right after a
   change: a stale cache can return the origin IP, and you end up measuring the origin.
   Cross-checks: delegation at the registry (`dig +norec NS example.com @<TLD server>`)
-  and proof the answer came from the edge (`cf-ray` header and `server: cloudflare`).
-  `server: nginx` without `cf-ray` means you reached the origin: a measurement error,
-  not a defect.
+  and supporting evidence that the answer came from the edge (`cf-ray` header and
+  `server: cloudflare`). `server: nginx` without `cf-ray` suggests you reached the
+  origin: a measurement error, not a defect.
 - Registrar actions (nameserver change, domain purchase, transfer) happen at the
-  registrar, not in the Cloudflare API. Hand them to the user with the exact target values.
+  registrar. For domains registered with Cloudflare Registrar some of them are possible
+  through the API; for all others hand them to the user with the exact target values.

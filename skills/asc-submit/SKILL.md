@@ -13,33 +13,37 @@ lifetime at most 20 minutes).
 ## 0. Auth
 
 ```bash
-export ASC_KEY_ID=<key id>
-export ASC_ISSUER_ID=<issuer id>
-export ASC_KEY_PATH=<path to AuthKey_<key id>.p8>
+export ASC_KEY_ID="YOUR_KEY_ID"
+export ASC_ISSUER_ID="YOUR_ISSUER_ID"
+export ASC_KEY_PATH="$HOME/.appstoreconnect/private_keys/AuthKey_YOUR_KEY_ID.p8"
 ```
 
-Keep the `.p8` file outside every repository. `xcrun altool` expects it in
-`~/.appstoreconnect/private_keys/`.
+Keep the `.p8` file outside every repository. `xcrun altool` looks for
+`AuthKey_<key id>.p8` in `./private_keys`, `~/private_keys`, `~/.private_keys` or
+`~/.appstoreconnect/private_keys`, or in the directory set by `API_PRIVATE_KEYS_DIR`.
 
 ## 1. Upload a new binary
 
-Apple almost always requires a new build for a resubmission, even without code changes.
+A rejection that needs a code or binary change needs a new build. A metadata-only
+rejection can be resubmitted with the same build; skip to section 2.
 
 - **iOS:** raise the build number (for Flutter the `+N` in `pubspec.yaml` `version: X.Y.Z+N`),
   archive and upload with Xcode or `xcrun altool --upload-app`.
 - **macOS:** raise `CFBundleVersion`, build the signed `.pkg`, then
-  `xcrun altool --upload-package <pkg> --type macos --apiKey $ASC_KEY_ID --apiIssuer $ASC_ISSUER_ID --apple-id <app id> --bundle-id <bundle id> --bundle-version <N> --bundle-short-version-string <X.Y.Z>`.
-- Poll `GET /v1/builds?filter[app]=<app id>&filter[version]=<N>` until
-  `processingState` is `VALID` before attaching it.
+  `xcrun altool --upload-package <pkg> --type macos --apiKey $ASC_KEY_ID --apiIssuer $ASC_ISSUER_ID --apple-id <app id> --bundle-id <bundle id> --bundle-version <N> --bundle-short-version-string <X.Y.Z>`
+  (add `--asc-provider <provider id>` if your account belongs to several teams).
+- Poll `GET /v1/builds?filter[app]=<app id>&filter[version]=<N>&filter[preReleaseVersion.version]=<X.Y.Z>&filter[preReleaseVersion.platform]=IOS`
+  (or `MAC_OS`) until `processingState` is `VALID` before attaching it.
 
 ## 2. Version prerequisites
 
 - **Export compliance:** `PATCH /v1/builds/<id>` with
   `{"data":{"type":"builds","id":"<id>","attributes":{"usesNonExemptEncryption":false}}}`
-  (when true for your app), otherwise attaching the build fails with
-  `409 ENTITY_ERROR.ATTRIBUTE.REQUIRED`.
-- **What's New:** `whatsNew` must be set on **every** `appStoreVersionLocalization`.
-  One missing non-default locale blocks the submission.
+  only if the app uses no encryption or only exempt encryption (for example HTTPS);
+  otherwise answer Apple's export compliance questions. While the value is unset,
+  attaching the build fails with `409 ENTITY_ERROR.ATTRIBUTE.REQUIRED`.
+- **What's New:** for an update (not the first version), `whatsNew` must be set on
+  **every** `appStoreVersionLocalization`. One missing non-default locale blocks the submission.
 - **Age rating:** read the app's `ageRatingDeclaration` before each submission and
   answer every question Apple has added since the last one. Never submit with a
   question unset.
@@ -47,26 +51,33 @@ Apple almost always requires a new build for a resubmission, even without code c
 ## 3. IAP completeness: the 2.1(b) rejection
 
 **Every In-App Purchase and subscription the app defines must be either in the review
-submission or already `WAITING_FOR_REVIEW` / `READY_FOR_SALE`.** One product left in
+submission or already `WAITING_FOR_REVIEW` / `APPROVED`.** One product left in
 `READY_TO_SUBMIT` or `MISSING_METADATA` triggers a Guideline 2.1(b) App Completeness
 rejection ("In-App Purchase products have not been submitted").
 
 Never build a partial cart by hand. Run this sequence and stop on the first error:
 
-1. Find the single editable `appStoreVersion` (`GET /v1/apps/<id>/appStoreVersions`,
-   state `PREPARE_FOR_SUBMISSION`, `DEVELOPER_REJECTED`, `REJECTED` or
+1. Find the single editable `appStoreVersion` of the target platform and version string
+   (`GET /v1/apps/<id>/appStoreVersions?filter[platform]=IOS&filter[versionString]=<X.Y.Z>`,
+   or `MAC_OS`; state `PREPARE_FOR_SUBMISSION`, `DEVELOPER_REJECTED`, `REJECTED` or
    `METADATA_REJECTED`). If there is not exactly one, stop.
 2. Attach the newest `VALID` build of that version:
    `PATCH /v1/appStoreVersions/<id>/relationships/build`. Read it back.
-3. If a `reviewSubmission` for this app is stuck in `UNRESOLVED_ISSUES` and contains
-   this version, cancel it (`PATCH /v1/reviewSubmissions/<id>` with `canceled: true`)
-   and wait until it is released.
+3. If a `reviewSubmission` for this app is in `UNRESOLVED_ISSUES` and contains this
+   version, read its items. Fix or replace the rejected items and keep accepted ones.
+   Cancel it (`PATCH /v1/reviewSubmissions/<id>` with `canceled: true`) only to withdraw
+   it, then wait until it is released.
 4. List all products: `GET /v1/apps/<id>/inAppPurchasesV2` and every
    `subscriptionGroup` with its `subscriptions` (paginate). Any product in
-   `MISSING_METADATA` or another non-submittable state → fix it (sections 4–6) first.
+   `MISSING_METADATA` or another non-submittable state that the build offers → fix it
+   (sections 4–6) first. The first IAP or subscription of an app must be submitted
+   together with an app version; if the API refuses to add it, add it on the version
+   page in App Store Connect.
 5. Create a `reviewSubmission` (`POST /v1/reviewSubmissions`, platform `IOS` or `MAC_OS`).
-6. Add one `reviewSubmissionItem` per piece: the app version, every ready IAP, every
-   ready subscription and, where needed, the subscription group version (5.5).
+6. Add one `reviewSubmissionItem` per piece (`POST /v1/reviewSubmissionItems` with the
+   `reviewSubmission` relationship plus one item relationship): the app version, the
+   draft version of every ready IAP and subscription and, where needed, the
+   subscription group version (5.5).
 7. Read the items back and compare them with the expected list by ID.
 8. Submit: `PATCH /v1/reviewSubmissions/<id>` with `submitted: true`.
 
@@ -80,7 +91,7 @@ A consumable or non-consumable needs all of:
 1. Localization: `name` up to 30 and `description` up to 45 characters.
 2. A price schedule (`POST /v1/inAppPurchasePriceSchedules`).
 3. **Availability:** `POST /v1/inAppPurchaseAvailabilities` with
-   `availableInNewTerritories: true` and the full territory list
+   `availableInNewTerritories` and the territories where you sell it
    (`GET /v1/territories?limit=200`). Without it the IAP stays `MISSING_METADATA`
    even with localization, price and screenshot set.
 4. A review screenshot (section 6).
@@ -88,11 +99,13 @@ A consumable or non-consumable needs all of:
 ## 5. Subscriptions (extra requirements)
 
 1. Localization with `name` **and** `description`; a missing description means `MISSING_METADATA`.
-2. A price in **every** territory. A US-only price means `MISSING_METADATA`. Get the
+2. A price in **every** territory where it is available. A US-only price for a
+   worldwide subscription means `MISSING_METADATA`. Get the
    equalized price points for your base price via
    `GET /v1/subscriptionPricePoints/<id>/equalizations` and post them as `subscriptionPrices`.
-3. Availability: `POST /v1/subscriptionAvailabilities` with all territories.
-4. A localization on the `subscriptionGroup`.
+3. Availability: `POST /v1/subscriptionAvailabilities` with the territories where you sell it.
+4. A localization on the subscription group (on its draft `subscriptionGroupVersion`
+   when the group uses versions).
 5. **Group version in the submission:** for the first subscription of a never-approved
    group, the review submission must also contain the `subscriptionGroupVersion` item,
    otherwise submit fails with `409 SUBSCRIPTION_SUBMISSION_REQUIRES_GROUP_VERSION`.
@@ -111,22 +124,25 @@ Two different slots with different size rules:
   `POST /v1/subscriptionAppStoreReviewScreenshots`. Takes app screenshot sizes
   (for example iOS `1290×2796`, macOS `1280×800`). Must be flat **RGB without alpha**;
   headless browser PNGs carry alpha, so flatten first.
-- **Promo image** (optional): `POST /v2/inAppPurchaseImages` or `subscriptionImages`.
+- **Promo image** (optional): `POST /v2/inAppPurchaseImages` or `POST /v2/subscriptionImages`.
   Exactly `1024×1024`. A screenshot posted here fails asynchronously with
   `IMAGE_INCORRECT_DIMENSIONS`.
 
-Upload flow for both: reserve (POST with `fileName`, `fileSize`) → PUT the bytes to each
-`uploadOperations` URL with its headers → `PATCH` with `uploaded: true` and
-`sourceFileChecksum` (MD5) → poll `assetDeliveryState` until `COMPLETE`.
+Upload flow for both: reserve (POST with `fileName`, `fileSize`) → for each
+`uploadOperations` entry, send the bytes from its `offset` and `length` to its `url`
+with its `method` and headers → commit with `PATCH` and `uploaded: true` (the review
+screenshot commit also takes `sourceFileChecksum`, the MD5) → poll
+`assetDeliveryState` until `COMPLETE`.
 
-**`IMAGE_INCORRECT_DIMENSIONS` on a correctly sized image means the wrong slot, not the
-wrong size.** Do not retry other sizes; use the review screenshot endpoint and delete
-the stray promo image.
+**`IMAGE_INCORRECT_DIMENSIONS` on a correctly sized screenshot usually means the wrong
+slot, not the wrong size.** Read the asset back (type, ID, error details) before retrying
+other sizes; if it is a screenshot in the promo slot, upload it via the review screenshot
+endpoint and delete that promo asset.
 
 ## 7. Verify after submit
 
-All of these must be `WAITING_FOR_REVIEW`: the `appStoreVersion`, every IAP and
-subscription the app defines, and the `reviewSubmission`. If a submit returns 409,
+The `appStoreVersion`, the `reviewSubmission` and every submitted IAP and subscription
+must be `WAITING_FOR_REVIEW`; products approved earlier stay `APPROVED`. If a submit returns 409,
 read `meta.associatedErrors`: it names the missing piece (group version, price,
 availability).
 
