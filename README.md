@@ -1,5 +1,7 @@
 # Claude Code Skills
 
+[![CI](https://github.com/AndiF1208/claude-code-skills/actions/workflows/ci.yml/badge.svg)](https://github.com/AndiF1208/claude-code-skills/actions/workflows/ci.yml)
+
 Claude Code Skills is a collection of five Claude Code Agent Skills that provide reusable workflows for App Store Connect submissions, read-only website security audits, Cloudflare configuration, context handoffs, and visual design.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
