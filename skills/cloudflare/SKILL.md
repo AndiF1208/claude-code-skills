@@ -37,18 +37,23 @@ cf() { printf 'Authorization: Bearer %s\n' "$CF_TOKEN" | curl -s -H @- "$API$1";
 ```bash
 cf /user/tokens/verify | jq '.result.status'                       # "active"?
 cf '/zones?per_page=50' | jq -r '.result[] | [.name,.id,.status,.plan.name] | @tsv'
-ZONE=$(cf '/zones?name=example.com' | jq -r '.result[0].id // empty')
-[ -n "$ZONE" ] || echo 'zone not found or token lacks access' >&2
+ZONE=$(cf '/zones?name=example.com' | jq -r 'select(.success) | .result[0].id // empty')
+: "${ZONE:?zone not found or token lacks access}"
+ACCOUNT=$(cf "/zones/$ZONE" | jq -r 'select(.success) | .result.account.id // empty')
+: "${ACCOUNT:?account not readable}"
 cf "/zones/$ZONE/settings" | jq -r '.result[] | [.id, (.value|tostring)] | @tsv'
-cf "/zones/$ZONE/dns_records?per_page=100" | jq -r '.result[] | [.type,.name,.content,.proxied] | @tsv'
-ACCOUNT=$(cf "/zones/$ZONE" | jq -r '.result.account.id')
-cf "/accounts/$ACCOUNT/audit_logs?since=$(date -u -v-48H +%FT%TZ)&per_page=100" \
+cf "/zones/$ZONE/dns_records?per_page=100&page=1" | jq -r '.result[] | [.type,.name,.content,.proxied] | @tsv'
+cf "/accounts/$ACCOUNT/audit_logs?since=$(date -u -v-48H +%FT%TZ)&per_page=100&page=1" \
   | jq -r '.result[] | [.when,.actor.email,.action.type,.resource.type] | @tsv'
 ```
 
+`${VAR:?message}` stops the script (or the current command in an interactive shell)
+when the ID is empty, so no request runs with an empty zone or account ID.
+
 (`date -v-48H` is BSD/macOS; on Linux use `date -u -d '48 hours ago' +%FT%TZ`.)
-Check `.success` is `true` in every response before using `.result`. List endpoints are paginated: when `.result_info.total_pages` is above 1, repeat with
-`&page=2`, `&page=3` and so on.
+Check `.success` is `true` in every response before using `.result`. List endpoints are paginated. For zones and DNS records, repeat with `&page=2`,
+`&page=3` and so on up to `.result_info.total_pages`. For audit logs, increase `page`
+until a page returns fewer entries than `per_page`.
 
 ### Settings target
 
@@ -99,7 +104,9 @@ Rules that save time:
   Cross-checks: delegation at the registry (`dig +norec NS example.com @<TLD server>`)
   and supporting evidence that the answer came from the edge (`cf-ray` header and
   `server: cloudflare`). `server: nginx` without `cf-ray` suggests you reached the
-  origin: a measurement error, not a defect.
-- Registrar actions (nameserver change, domain purchase, transfer) happen at the
-  registrar. For domains registered with Cloudflare Registrar some of them are possible
-  through the API; for all others hand them to the user with the exact target values.
+  origin; confirm the connected IP (`curl -s -o /dev/null -w '%{remote_ip}\n' https://example.com/`)
+  before calling it a measurement error.
+- Registrar actions: the Cloudflare Registrar API supports new registrations, inbound
+  transfers and changes to domains registered with Cloudflare. Nameserver changes for
+  domains at another registrar happen there; hand them to the user with the exact
+  target values.

@@ -10,7 +10,7 @@ Each skill is a folder containing a `SKILL.md` file with instructions and a desc
 
 | Skill | What it does | When Claude uses it |
 | --- | --- | --- |
-| [asc-submit](skills/asc-submit/SKILL.md) | Submits or resubmits iOS and macOS app versions with In-App Purchases and subscriptions through the App Store Connect API (the first IAP or subscription of an app may need to be added on the version page in App Store Connect). Covers metadata, review screenshots, and post-submission verification. | When submitting an app, attaching IAPs, uploading IAP review screenshots, or fixing an App Review rejection. |
+| [asc-submit](skills/asc-submit/SKILL.md) | Submits or resubmits iOS and macOS app versions with In-App Purchases and subscriptions through the App Store Connect API. The first IAP or subscription of an app is submitted with an app version in the App Store Connect web interface. Covers metadata, review screenshots, and post-submission verification. | When submitting an app, attaching IAPs, uploading IAP review screenshots, or fixing an App Review rejection. |
 | [web-security-audit](skills/web-security-audit/SKILL.md) | Runs read-only checks for origin exposure, WAF bypass, CDN proxy status, TLS certificate expiry, HSTS/CSP, exposed files such as `.git` and `.env`, SPF/DMARC/CAA, dangling CNAMEs, and version leaks. Reports drift against a baseline. | After DNS, CDN, or server changes; before go-live; or when reviewing the security posture of your own website. |
 | [cloudflare](skills/cloudflare/SKILL.md) | Inspects Cloudflare security settings, DNS records and proxy status, and audit logs. Makes API changes to DNS, settings, redirects, and Origin CA. | When investigating or changing Cloudflare configuration, DNS, SSL/TLS mode, proxy status, or recent configuration changes. |
 | [context-handoff](skills/context-handoff/SKILL.md) | Measures context usage and prepares a small task checkpoint so work can continue in one fresh conversation in the same project and checkout. | When a long session nears its context limit, a finished task hands over to a distinct next task, or you say “handoff now.” |
@@ -124,7 +124,7 @@ The `context-handoff` context meter sums input tokens, cache creation tokens, ca
 
 ### Does cloudflare store my API token?
 
-The `cloudflare` skill does not write or store your Cloudflare API token. It reads the token from the macOS Keychain or from an environment variable set by your secret manager, and passes it to `curl` on stdin.
+The `cloudflare` skill's optional setup command stores your Cloudflare API token in the macOS Keychain; it never writes the token to files or the repository. Requests read the token from the Keychain or from an environment variable set by your secret manager, and pass it to `curl` on stdin.
 
 ### Can I use these skills with other agents?
 

@@ -20,12 +20,16 @@ If the origin answers with the real site when called directly with the right `Ho
 anyone can skip the WAF and rate limits.
 
 ```bash
-curl -s https://example.com/ | shasum -a 256
-curl -sk --resolve example.com:443:203.0.113.10 https://example.com/ | shasum -a 256
+curl -s -o /dev/null -w '%{http_code}\n' https://example.com/
+curl -sk -o /dev/null -w '%{http_code}\n' --resolve example.com:443:203.0.113.10 https://example.com/
+curl -sf https://example.com/ | shasum -a 256
+curl -skf --resolve example.com:443:203.0.113.10 https://example.com/ | shasum -a 256
 ```
 
-A 200 from the origin whose body matches the public page (same hash, or the same page
-when the content is dynamic) is a finding. Fix: allow only the CDN's IP ranges at the
+Compare hashes only when both status codes are 200 and both bodies are non-empty; a
+failed request or an error page is a failed measurement, not a finding. A 200 from the
+origin whose body matches the public page (same hash, or the same page when the content
+is dynamic) is a finding. Fix: allow only the CDN's IP ranges at the
 origin, or use authenticated origin pulls or a tunnel.
 
 ### 2. ORIGIN_LEAK_VIA_SIBLING (HIGH)
@@ -47,8 +51,9 @@ dig +short CNAME docs.example.com
 curl -s https://docs.example.com/ | head -n 20   # provider "not found" page = candidate
 ```
 
-A provider "not found" page makes it a takeover candidate. Confirm in the provider
-account that the target is really unclaimed before reporting it as HIGH.
+A provider "not found" page makes it a takeover candidate. Before reporting it as HIGH,
+confirm in the provider account that the target is unclaimed and that no provider-side
+protection (such as domain verification) blocks claiming it.
 
 ### 4. EXPOSED_PATH (HIGH)
 
@@ -58,9 +63,15 @@ for p in /.git/config /.env /backup.zip /db.sql /wp-config.php.bak; do
 done
 ```
 
-Single-page apps answer every path with `index.html` and status 200. For each 200, read
-the start of the body (`curl -s "https://example.com$p" | head -c 300`) and count a path
-as exposed only when the body is the file itself (for example `[core]` in `.git/config`
+Single-page apps answer every path with `index.html` and status 200. For each 200,
+classify the body locally without printing it, so no secret enters the output:
+
+```bash
+curl -s "https://example.com/.git/config" | head -c 300 | grep -qE '^\[core\]|^[A-Z_]+=' \
+  && echo '/.git/config EXPOSED'
+```
+
+Count a path as exposed only when the body is the file itself (for example `[core]` in `.git/config`
 or `KEY=` lines in `.env`), not the app shell.
 
 ### 5. CERT_EXPIRED / CERT_EXPIRING (HIGH / MEDIUM)
@@ -82,8 +93,10 @@ break silently.
 curl -sI https://example.com/ | grep -iE '^(server|cf-ray):'
 ```
 
-`server: cloudflare` plus a `cf-ray` header means the request went through Cloudflare.
-A domain that should be proxied but answers from the origin is a finding.
+`server: cloudflare` plus a `cf-ray` header is supporting evidence that the request went
+through Cloudflare. Corroborate it with the connected IP
+(`curl -s -o /dev/null -w '%{remote_ip}\n' https://example.com/`) and the expected DNS
+answer. A domain that should be proxied but answers from the origin is a finding.
 
 ### 7. NO_HTTPS_REDIRECT / NO_HSTS / NO_CSP (MEDIUM)
 
@@ -119,12 +132,14 @@ A version number (for example `nginx/1.25.3`, `PHP/8.2.1`) is a finding.
 Save the raw results of each run as JSON, one object per domain (status codes, headers,
 certificate end date, DNS answers), in a directory outside any repository, for example
 `~/web-audit/<date>.json`. Redact cookies, tokens and other secrets from headers before
-saving. Compare with the last accepted run; `jq` fails on invalid JSON, so check its
-exit status before trusting an empty diff:
+saving. Compare with the last accepted run. Validate both files first: `jq -e` exits
+non-zero on invalid JSON, on an empty file and on an empty record set, so an empty diff
+can be trusted only after both checks pass:
 
 ```bash
-jq -S . ~/web-audit/baseline.json > /tmp/a.json && jq -S . ~/web-audit/2026-01-31.json > /tmp/b.json \
-  && diff /tmp/a.json /tmp/b.json
+B=~/web-audit/baseline.json; N=~/web-audit/2026-01-31.json
+jq -e 'length > 0' "$B" >/dev/null && jq -e 'length > 0' "$N" >/dev/null \
+  && diff <(jq -S . "$B") <(jq -S . "$N")
 ```
 
 Any difference is reported as `[DRIFT]`, even when it breaks no rule (HSTS removed,

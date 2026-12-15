@@ -30,8 +30,7 @@ rejection can be resubmitted with the same build; skip to section 2.
 - **iOS:** raise the build number (for Flutter the `+N` in `pubspec.yaml` `version: X.Y.Z+N`),
   archive and upload with Xcode or `xcrun altool --upload-app`.
 - **macOS:** raise `CFBundleVersion`, build the signed `.pkg`, then
-  `xcrun altool --upload-package <pkg> --type macos --apiKey $ASC_KEY_ID --apiIssuer $ASC_ISSUER_ID --apple-id <app id> --bundle-id <bundle id> --bundle-version <N> --bundle-short-version-string <X.Y.Z>`
-  (add `--asc-provider <provider id>` if your account belongs to several teams).
+  `xcrun altool --upload-package <pkg> --type macos --apiKey $ASC_KEY_ID --apiIssuer $ASC_ISSUER_ID --apple-id <app id> --bundle-id <bundle id> --bundle-version <N> --bundle-short-version-string <X.Y.Z>`.
 - Poll `GET /v1/builds?filter[app]=<app id>&filter[version]=<N>&filter[preReleaseVersion.version]=<X.Y.Z>&filter[preReleaseVersion.platform]=IOS`
   (or `MAC_OS`) until `processingState` is `VALID` before attaching it.
 
@@ -50,8 +49,10 @@ rejection can be resubmitted with the same build; skip to section 2.
 
 ## 3. IAP completeness: the 2.1(b) rejection
 
-**Every In-App Purchase and subscription the app defines must be either in the review
-submission or already `WAITING_FOR_REVIEW` / `APPROVED`.** One product left in
+**Every In-App Purchase and subscription the submitted build offers must be either in
+the review submission or already `WAITING_FOR_REVIEW` / `APPROVED`.** Use this one list
+of products offered by the build for the metadata fixes, the cart and the verification;
+drafts the build does not offer can stay out. One product left in
 `READY_TO_SUBMIT` or `MISSING_METADATA` triggers a Guideline 2.1(b) App Completeness
 rejection ("In-App Purchase products have not been submitted").
 
@@ -61,27 +62,33 @@ Never build a partial cart by hand. Run this sequence and stop on the first erro
    (`GET /v1/apps/<id>/appStoreVersions?filter[platform]=IOS&filter[versionString]=<X.Y.Z>`,
    or `MAC_OS`; state `PREPARE_FOR_SUBMISSION`, `DEVELOPER_REJECTED`, `REJECTED` or
    `METADATA_REJECTED`). If there is not exactly one, stop.
-2. Attach the newest `VALID` build of that version:
-   `PATCH /v1/appStoreVersions/<id>/relationships/build`. Read it back.
-3. If a `reviewSubmission` for this app is in `UNRESOLVED_ISSUES` and contains this
-   version, read its items. Fix or replace the rejected items and keep accepted ones.
-   Cancel it (`PATCH /v1/reviewSubmissions/<id>` with `canceled: true`) only to withdraw
-   it, then wait until it is released.
-4. List all products: `GET /v1/apps/<id>/inAppPurchasesV2` and every
-   `subscriptionGroup` with its `subscriptions` (paginate). Any product in
-   `MISSING_METADATA` or another non-submittable state that the build offers → fix it
-   (sections 4–6) first. The first IAP or subscription of an app must be submitted
-   together with an app version; if the API refuses to add it, add it on the version
-   page in App Store Connect.
-5. Create a `reviewSubmission` (`POST /v1/reviewSubmissions`, platform `IOS` or `MAC_OS`).
-6. Add one `reviewSubmissionItem` per piece (`POST /v1/reviewSubmissionItems` with the
+2. If you uploaded a new binary, attach that `VALID` build:
+   `PATCH /v1/appStoreVersions/<id>/relationships/build`, then read it back. For a
+   metadata-only resubmission keep the build that is already attached.
+3. List the products the build offers: `GET /v1/apps/<id>/inAppPurchasesV2` and every
+   `subscriptionGroup` with its `subscriptions` (paginate). For each product and group,
+   resolve its editable draft version (read its versions; create one if none is
+   editable) and use these version IDs for localizations, screenshots and review items.
+   Any product in `MISSING_METADATA` or another non-submittable state → fix it
+   (sections 4–6) first.
+4. **First IAP or subscription of the app:** Apple requires it to be submitted together
+   with a new app version in App Store Connect. Select it on the version page in the
+   App Store Connect web interface and submit there; do not use steps 5–9 for it.
+5. **Existing submission in `UNRESOLVED_ISSUES`** that contains this version: read its
+   items, fix or remove the rejected items on that submission, keep the accepted ones,
+   add any missing items (step 7), and resubmit that same submission (step 9). Cancel it
+   (`PATCH /v1/reviewSubmissions/<id>` with `canceled: true`) only to withdraw it
+   entirely; after cancelling, continue with step 6.
+6. Otherwise create a `reviewSubmission` (`POST /v1/reviewSubmissions`, platform `IOS`
+   or `MAC_OS`).
+7. Add one `reviewSubmissionItem` per piece (`POST /v1/reviewSubmissionItems` with the
    `reviewSubmission` relationship plus one item relationship): the app version, the
-   draft version of every ready IAP and subscription and, where needed, the
+   draft version of every ready product the build offers and, where needed, the
    subscription group version (5.5).
-7. Read the items back and compare them with the expected list by ID.
-8. Submit: `PATCH /v1/reviewSubmissions/<id>` with `submitted: true`.
+8. Read the items back and compare them with the expected list by ID.
+9. Submit: `PATCH /v1/reviewSubmissions/<id>` with `submitted: true`.
 
-Decide the release type before step 8 and set it on the version
+Decide the release type before step 9 and set it on the version
 (`releaseType`: `MANUAL`, `AFTER_APPROVAL` or `SCHEDULED` with `earliestReleaseDate`).
 
 ## 4. IAP metadata (why an IAP is MISSING_METADATA)
@@ -104,8 +111,7 @@ A consumable or non-consumable needs all of:
    equalized price points for your base price via
    `GET /v1/subscriptionPricePoints/<id>/equalizations` and post them as `subscriptionPrices`.
 3. Availability: `POST /v1/subscriptionAvailabilities` with the territories where you sell it.
-4. A localization on the subscription group (on its draft `subscriptionGroupVersion`
-   when the group uses versions).
+4. A localization on the draft `subscriptionGroupVersion` of the group.
 5. **Group version in the submission:** for the first subscription of a never-approved
    group, the review submission must also contain the `subscriptionGroupVersion` item,
    otherwise submit fails with `409 SUBSCRIPTION_SUBMISSION_REQUIRES_GROUP_VERSION`.
@@ -141,8 +147,9 @@ endpoint and delete that promo asset.
 
 ## 7. Verify after submit
 
-The `appStoreVersion`, the `reviewSubmission` and every submitted IAP and subscription
-must be `WAITING_FOR_REVIEW`; products approved earlier stay `APPROVED`. If a submit returns 409,
+Read back the submitted version IDs. The `appStoreVersion`, the `reviewSubmission` and
+every submitted IAP and subscription version must be `WAITING_FOR_REVIEW` (or a later
+review state such as `IN_REVIEW`); products approved earlier stay `APPROVED`. If a submit returns 409,
 read `meta.associatedErrors`: it names the missing piece (group version, price,
 availability).
 
