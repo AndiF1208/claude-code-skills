@@ -19,11 +19,17 @@ proxied before you start. That list is the target state; compare every result wi
 If the origin answers with the real site when called directly with the right `Host`,
 anyone can skip the WAF and rate limits.
 
-```bash
-curl -s -o /dev/null -w '%{http_code}\n' https://example.com/
-curl -sk -o /dev/null -w '%{http_code}\n' --resolve example.com:443:203.0.113.10 https://example.com/
-curl -sf https://example.com/ | shasum -a 256
-curl -skf --resolve example.com:443:203.0.113.10 https://example.com/ | shasum -a 256
+```python
+import hashlib, subprocess
+
+def digest(*args):
+    data = subprocess.check_output(["curl", "-sS", "-w", "%{http_code}", *args])
+    if len(data) <= 3 or data[-3:] != b"200":
+        raise SystemExit("Failed measurement")
+    return hashlib.sha256(data[:-3]).hexdigest()
+
+url = "https://example.com/"
+print(digest(url), digest("-k", "--resolve", "example.com:443:203.0.113.10", url))
 ```
 
 Compare hashes only when both status codes are 200 and both bodies are non-empty; a

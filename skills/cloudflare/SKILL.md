@@ -37,6 +37,7 @@ cf() { printf 'Authorization: Bearer %s\n' "$CF_TOKEN" | curl -s -H @- "$API$1";
 ```bash
 cf /user/tokens/verify | jq '.result.status'                       # "active"?
 cf '/zones?per_page=50' | jq -r '.result[] | [.name,.id,.status,.plan.name] | @tsv'
+{
 ZONE=$(cf '/zones?name=example.com' | jq -r 'select(.success) | .result[0].id // empty')
 : "${ZONE:?zone not found or token lacks access}"
 ACCOUNT=$(cf "/zones/$ZONE" | jq -r 'select(.success) | .result.account.id // empty')
@@ -45,6 +46,7 @@ cf "/zones/$ZONE/settings" | jq -r '.result[] | [.id, (.value|tostring)] | @tsv'
 cf "/zones/$ZONE/dns_records?per_page=100&page=1" | jq -r '.result[] | [.type,.name,.content,.proxied] | @tsv'
 cf "/accounts/$ACCOUNT/audit_logs?since=$(date -u -v-48H +%FT%TZ)&per_page=100&page=1" \
   | jq -r '.result[] | [.when,.actor.email,.action.type,.resource.type] | @tsv'
+}
 ```
 
 `${VAR:?message}` stops the script (or the current command in an interactive shell)

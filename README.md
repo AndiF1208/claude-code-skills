@@ -86,7 +86,7 @@ These skills are written for Claude Code. The installation commands above also r
 | --- | --- |
 | `asc-submit` | An App Store Connect API key. |
 | `cloudflare` | `curl`, `jq`, and a Cloudflare API token. |
-| `web-security-audit` | `dig`, `curl`, `openssl`, and `jq`. |
+| `web-security-audit` | `dig`, `curl`, `openssl`, `jq`, and Python 3. |
 | `context-handoff` | Python 3.8 or later. Uses only the Python standard library. |
 | `design-quality` | None. |
 
