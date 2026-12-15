@@ -1,0 +1,130 @@
+---
+name: web-security-audit
+description: Read-only security audit of your own websites behind Cloudflare or another CDN/WAF, using dig, curl and openssl. Checks origin exposure and WAF bypass, proxy status, TLS certificate expiry, security headers (HSTS, CSP), exposed files like .git and .env, SPF/DMARC/CAA, dangling CNAMEs (subdomain takeover) and version leaks, and reports drift against a baseline. Use after DNS, CDN or server changes, before a go-live, or when asked about a site's security posture.
+---
+
+# web-security-audit
+
+**Strictly read-only.** Read DNS, HTTP and TLS from outside. Never change DNS, CDN or
+server configuration; report each fix for the owner to apply.
+
+Examples use `example.com`, the proxied site, and `203.0.113.10`, its origin IP. Ask
+the user for the list of domains, their expected origin IPs and which ones should be
+proxied before you start. That list is the target state; compare every result with it.
+
+## Checks, most important first
+
+### 1. ORIGIN_BYPASSABLE (HIGH)
+
+If the origin answers with the real site when called directly with the right `Host`,
+anyone can skip the WAF and rate limits.
+
+```bash
+curl -sk -o /dev/null -w '%{http_code} %{size_download}\n' \
+  --resolve example.com:443:203.0.113.10 https://example.com/
+```
+
+A 200 with the real page size is a finding. Fix: allow only the CDN's IP ranges at the
+origin, or use authenticated origin pulls or a tunnel.
+
+### 2. ORIGIN_LEAK_VIA_SIBLING (HIGH)
+
+A proxied domain that shares its origin with an unproxied domain publishes the "hidden"
+IP in DNS.
+
+```bash
+dig +short A other-site.example.net   # an IP equal to the proxied site's origin is a finding
+```
+
+### 3. DANGLING_CNAME (HIGH)
+
+A CNAME to a hosting service (GitHub Pages, Vercel, Netlify, Heroku, S3 and similar)
+whose target no longer exists allows a subdomain takeover.
+
+```bash
+dig +short CNAME docs.example.com
+curl -s https://docs.example.com/ | head -n 20   # provider "not found" page = finding
+```
+
+### 4. EXPOSED_PATH (HIGH)
+
+```bash
+for p in /.git/config /.env /backup.zip /db.sql /wp-config.php.bak; do
+  printf '%s ' "$p"; curl -s -o /dev/null -w '%{http_code} %{content_type}\n' "https://example.com$p"
+done
+```
+
+Single-page apps answer every path with `index.html` and status 200. Count a path as
+exposed only when the body is the file itself (for example `[core]` in `.git/config`
+or `KEY=` lines in `.env`), not the app shell.
+
+### 5. CERT_EXPIRED / CERT_EXPIRING (HIGH / MEDIUM)
+
+```bash
+echo | openssl s_client -connect example.com:443 -servername example.com 2>/dev/null \
+  | openssl x509 -noout -enddate -issuer
+```
+
+Under 14 days left is MEDIUM, expired is HIGH. Check the origin certificate too, with
+`-connect 203.0.113.10:443 -servername example.com`: CDN edge certificates renew on
+their own, while origin renewals can break silently.
+
+### 6. CDN_PROXY_OFF (HIGH / MEDIUM)
+
+```bash
+curl -sI https://example.com/ | grep -iE '^(server|cf-ray):'
+```
+
+`server: cloudflare` plus a `cf-ray` header means the request went through Cloudflare.
+A domain that should be proxied but answers from the origin is a finding.
+
+### 7. NO_HTTPS_REDIRECT / NO_HSTS / NO_CSP (MEDIUM)
+
+```bash
+curl -sI http://example.com/ | grep -iE '^(HTTP|location):'
+curl -sI https://example.com/ | grep -iE '^(strict-transport-security|content-security-policy):'
+```
+
+Expect a 301 or 308 to `https://`, an HSTS header with `max-age` of at least 15552000,
+and a CSP on pages that handle logins or payments.
+
+### 8. SPF / DMARC / CAA (MEDIUM / LOW)
+
+```bash
+dig +short TXT example.com | grep -i 'v=spf1'
+dig +short TXT _dmarc.example.com
+dig +short CAA example.com
+```
+
+Domains that send no mail should publish `v=spf1 -all` and `p=reject`. CAA limits who
+may issue certificates.
+
+### 9. VERSION_LEAK (LOW)
+
+```bash
+curl -sI https://example.com/ | grep -iE '^(server|x-powered-by):'
+```
+
+A version number (for example `nginx/1.25.3`, `PHP/8.2.1`) is a finding.
+
+## Drift
+
+Save the raw results of each run as JSON, one object per domain (status codes, headers,
+certificate end date, DNS answers), for example to `audit/<date>.json`. Compare with the
+last accepted run:
+
+```bash
+diff <(jq -S . audit/baseline.json) <(jq -S . audit/2026-01-31.json)
+```
+
+Any difference is reported as `[DRIFT]`, even when it breaks no rule (HSTS removed,
+proxy switched off, a new record). After an intended change, the user accepts the new
+run as the baseline.
+
+## Reporting rules
+
+- Every finding names the domain, the measured value, the severity and a concrete fix.
+- Claim that something is missing (a header, a record) only after a real request,
+  never from assumption.
+- Report HIGH findings on sites that take payments or logins at once, not inside a
+  long summary.
