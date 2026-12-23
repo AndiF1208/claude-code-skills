@@ -21,6 +21,8 @@ export ASC_KEY_PATH="$HOME/.appstoreconnect/private_keys/AuthKey_YOUR_KEY_ID.p8"
 Keep the `.p8` file outside every repository. `xcrun altool` looks for
 `AuthKey_<key id>.p8` in `./private_keys`, `~/private_keys`, `~/.private_keys` or
 `~/.appstoreconnect/private_keys`, or in the directory set by `API_PRIVATE_KEYS_DIR`.
+Never print or save the JWT or the private key; pass the Authorization header to curl
+on stdin (`-H @-`) and send it only to `api.appstoreconnect.apple.com`, not to upload URLs.
 
 ## 1. Upload a new binary
 
@@ -56,7 +58,9 @@ drafts the build does not offer can stay out. One product left in
 `READY_TO_SUBMIT` or `MISSING_METADATA` triggers a Guideline 2.1(b) App Completeness
 rejection ("In-App Purchase products have not been submitted").
 
-Never build a partial cart by hand. Run this sequence and stop on the first error:
+Never build a partial cart by hand. Run this sequence and stop on the first error.
+Show the user the version, products, prices and release type, and cancel (step 5) or
+submit (step 9) only after they confirm:
 
 1. Find the single editable `appStoreVersion` of the target platform and version string
    (`GET /v1/apps/<id>/appStoreVersions?filter[platform]=IOS&filter[versionString]=<X.Y.Z>`,
@@ -71,14 +75,17 @@ Never build a partial cart by hand. Run this sequence and stop on the first erro
    editable) and use these version IDs for localizations, screenshots and review items.
    Any product in `MISSING_METADATA` or another non-submittable state → fix it
    (sections 4–6) first.
-4. **First IAP or subscription of the app:** Apple requires it to be submitted together
-   with a new app version in App Store Connect. Select it on the version page in the
-   App Store Connect web interface and submit there; do not use steps 5–9 for it.
+4. **First item of each type** (consumable, non-consumable, auto-renewable or
+   non-renewing subscription): Apple requires it to be submitted together with a new
+   app version in App Store Connect. Select it on the version page in the App Store
+   Connect web interface and submit there; do not use steps 5–9 for it.
 5. **Existing submission in `UNRESOLVED_ISSUES`** that contains this version: read its
-   items, fix or remove the rejected items on that submission, keep the accepted ones,
-   add any missing items (step 7), and resubmit that same submission (step 9). Cancel it
-   (`PATCH /v1/reviewSubmissions/<id>` with `canceled: true`) only to withdraw it
-   entirely; after cancelling, continue with step 6.
+   items and compare them with the list in step 7. You can't add items to it, and a
+   removed item can't be added back. If nothing is missing, fix the rejected items (or
+   remove those you no longer want to submit), keep the accepted ones and resubmit that
+   same submission (step 9); if you only removed items, there is nothing to resubmit. If
+   an item is missing, cancel the submission (`PATCH /v1/reviewSubmissions/<id>` with
+   `canceled: true`) and continue with step 6, adding the full list.
 6. Otherwise create a `reviewSubmission` (`POST /v1/reviewSubmissions`, platform `IOS`
    or `MAC_OS`).
 7. Add one `reviewSubmissionItem` per piece (`POST /v1/reviewSubmissionItems` with the
@@ -151,7 +158,7 @@ Read back the submitted version IDs. The `appStoreVersion`, the `reviewSubmissio
 every submitted IAP and subscription version must be `WAITING_FOR_REVIEW` (or a later
 review state such as `IN_REVIEW`); products approved earlier stay `APPROVED`. If a submit returns 409,
 read `meta.associatedErrors`: it names the missing piece (group version, price,
-availability).
+availability). If a resubmission lacks an item, cancel it as in 3.5.
 
 ## Gotchas index
 
@@ -162,6 +169,6 @@ availability).
 | IAP `MISSING_METADATA` | availability not posted | 4.3 |
 | Subscription `MISSING_METADATA` | US-only price or no description | 5.1, 5.2 |
 | `409 SUBSCRIPTION_SUBMISSION_REQUIRES_GROUP_VERSION` | group version missing | 5.5 |
-| "Version is not ready to be submitted yet" forever | stuck `UNRESOLVED_ISSUES` submission | 3.3 |
+| "Version is not ready to be submitted yet" forever | stuck `UNRESOLVED_ISSUES` submission | 3.5 |
 | `RELATIONSHIP.UNKNOWN` on an item | wrong relationship key | 5 |
 | build attach `409 ENTITY_ERROR.ATTRIBUTE.REQUIRED` | `usesNonExemptEncryption` unset | 2 |
