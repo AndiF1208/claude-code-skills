@@ -79,8 +79,7 @@ import re, subprocess
 
 evidence = {
     "/.git/config": rb"^\s*\[core\]",
-    "/.env": rb"^(export )?[A-Z0-9_]*(SECRET|PASSWORD|TOKEN|API_?KEY|PRIVATE_KEY)[A-Z0-9_]*="
-             rb"|(^(export )?[A-Z_][A-Z0-9_]*=[\s\S]*?){2}",
+    "/.env": rb"^(export )?[A-Z0-9_]*(SECRET|PASSWORD|TOKEN|API_?KEY|PRIVATE_KEY)[A-Z0-9_]*=",
     "/backup.zip": rb"\APK\x03\x04",
     "/db.sql": rb"^(CREATE TABLE|INSERT INTO) ",
     "/wp-config.php.bak": rb"^\s*define\(\s*['\"]DB_",
@@ -174,10 +173,11 @@ rejects anything but such records; trust an empty diff only if both `jq -e` chec
 ```bash
 B=~/web-audit/baseline.json; N=~/web-audit/2026-01-31.json
 F='["status","hsts","csp","server","x_powered_by","cert_end","dns"] as $k
-  | if type == "object" and length > 0 and all(.[]; type == "object" and $k - keys == [])
-    then map_values(with_entries(select(.key | IN($k[]))) | .dns |= sort
-      | (.csp | strings) |= gsub("nonce-[^ ;]+"; "nonce"))
-    else error("not a run record") end'
+  | if type != "object" or length == 0 then error("not a run record") else map_values(
+      if type == "object" and $k - keys == [] and (.status | type == "number") and (.dns | type == "array" and all(.[]; type == "string"))
+        and ([.hsts,.csp,.server,.x_powered_by,.cert_end] | all(.[]; . == null or type == "string"))
+      then with_entries(select(.key | IN($k[]))) | .dns |= sort | (.csp | strings) |= gsub("nonce-[^ ;]+"; "nonce")
+      else error("not a run record") end) end'
 jq -e "$F" "$B" >/dev/null && jq -e "$F" "$N" >/dev/null \
   && diff <(jq -S "$F" "$B") <(jq -S "$F" "$N")
 ```
