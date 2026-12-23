@@ -1,10 +1,15 @@
 # Claude Code Skills
 
 [![CI](https://github.com/AndiF1208/claude-code-skills/actions/workflows/ci.yml/badge.svg)](https://github.com/AndiF1208/claude-code-skills/actions/workflows/ci.yml)
-
-Claude Code Skills is a collection of five Claude Code Agent Skills that provide reusable workflows for App Store Connect submissions, read-only website security audits, Cloudflare configuration, context handoffs, and visual design.
-
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+This repository is a collection of five skills for Claude Code that provide reusable workflows for developers who ship apps and websites, so you don't have to explain the same steps in every session. It includes an App Store Connect skill for Claude Code for submitting app versions together with their In-App Purchases, plus skills for website security audits, Cloudflare configuration, context handoff between conversations, and visual design.
+
+~~~bash
+git clone https://github.com/AndiF1208/claude-code-skills.git && mkdir -p "$HOME/.claude/skills" && cp -R claude-code-skills/skills/* "$HOME/.claude/skills/"
+~~~
+
+This installs all five skills for every project and overwrites files of installed skills with the same name; to install for one project or only one skill, see [Install](#install).
 
 ## Skills
 
@@ -12,7 +17,7 @@ Each skill is a folder containing a `SKILL.md` file with instructions and a desc
 
 | Skill | What it does | When Claude uses it |
 | --- | --- | --- |
-| [asc-submit](skills/asc-submit/SKILL.md) | Submits or resubmits iOS and macOS app versions with In-App Purchases and subscriptions through the App Store Connect API. The first IAP or subscription of an app is submitted with an app version in the App Store Connect web interface. Covers metadata, review screenshots, and post-submission verification. | When submitting an app, attaching IAPs, uploading IAP review screenshots, or fixing an App Review rejection. |
+| [asc-submit](skills/asc-submit/SKILL.md) | Submits or resubmits iOS and macOS app versions with In-App Purchases and subscriptions through the App Store Connect API. The first In-App Purchase or subscription of each type is submitted with an app version in the App Store Connect web interface. Covers metadata, review screenshots, and post-submission verification. | When submitting an app, attaching IAPs, uploading IAP review screenshots, or fixing an App Review rejection. |
 | [web-security-audit](skills/web-security-audit/SKILL.md) | Runs read-only checks for origin exposure, WAF bypass, CDN proxy status, TLS certificate expiry, HSTS/CSP, exposed files such as `.git` and `.env`, SPF/DMARC/CAA, dangling CNAMEs, and version leaks. Reports drift against a baseline. | After DNS, CDN, or server changes; before go-live; or when reviewing the security posture of your own website. |
 | [cloudflare](skills/cloudflare/SKILL.md) | Inspects Cloudflare security settings, DNS records and proxy status, and audit logs. Makes API changes to DNS, settings, redirects, and Origin CA. | When investigating or changing Cloudflare configuration, DNS, SSL/TLS mode, proxy status, or recent configuration changes. |
 | [context-handoff](skills/context-handoff/SKILL.md) | Measures context usage and prepares a small task checkpoint so work can continue in one fresh conversation in the same project and checkout. | When a long session nears its context limit, a finished task hands over to a distinct next task, or you say “handoff now.” |
@@ -66,7 +71,7 @@ Replace `context-handoff` with any skill name from the table. To install that sk
 
 ### 3. Check that the skills are available
 
-Claude Code usually detects new skill folders automatically. If a skill does not appear, restart your Claude Code session.
+Claude Code usually detects new skill folders automatically. If a skill does not appear, run `/reload-skills`.
 
 ## Usage
 
@@ -86,8 +91,8 @@ These skills are written for Claude Code. The installation commands above also r
 
 | Skill | Additional requirements |
 | --- | --- |
-| `asc-submit` | An App Store Connect API key. |
-| `cloudflare` | `curl`, `jq`, and a Cloudflare API token. |
+| `asc-submit` | An App Store Connect API key, and macOS with Xcode to upload a binary. |
+| `cloudflare` | `curl`, `jq`, `dig`, and a Cloudflare API token. |
 | `web-security-audit` | `dig`, `curl`, `openssl`, `jq`, and Python 3. |
 | `context-handoff` | Python 3.8 or later. Uses only the Python standard library. |
 | `design-quality` | None. |
@@ -104,25 +109,33 @@ The tests cover `context_usage.py`, the context usage measurement script used by
 
 ## FAQ
 
-### What are Claude Code skills?
+### How do I install a single skill instead of the whole repository?
 
-Claude Code skills are reusable task instructions stored in folders containing a `SKILL.md` file. Each skill's description helps Claude decide when to use those instructions.
+Clone the repository, then copy only that skill's folder, as shown in option C under [Install](#install).
 
-### Where do Claude Code skills live?
+### Should I install skills for all projects or for one project?
 
-Personal Claude Code skills live in `~/.claude/skills/`, and project skills live in `<project>/.claude/skills/`. Each skill occupies its own folder, such as `~/.claude/skills/context-handoff/SKILL.md`.
+Use `~/.claude/skills/` for skills you want in all your projects, and `<project>/.claude/skills/` for skills that belong to one project or that you want to share by committing them. If both contain a skill with the same name, Claude Code uses the personal one.
 
-### What is the difference between personal and project skills?
+### Why does Claude Code not recognize my skill?
 
-Personal skills are available across your projects, while project skills apply to the project containing them. Project skills can be shared with collaborators by committing the project's `.claude/skills/` directory to its repository.
+Check that the file is at `~/.claude/skills/<skill-name>/SKILL.md` or `<project>/.claude/skills/<skill-name>/SKILL.md`, without an extra folder level. Then run `/reload-skills` and ask Claude "What skills are available?"
 
-### Does web-security-audit change my website or configuration?
+### How do I start a skill: automatically or with `/skill-name`?
 
-The `web-security-audit` skill is read-only: it checks your own websites and reports findings and baseline drift. It does not change DNS records, CDN/WAF settings, or server configuration.
+Both work for all five skills. If Claude does not pick a skill on its own, type its name, for example `/asc-submit`, or word your request closer to the skill's description.
 
-### How is the context meter computed?
+### Why does Claude Code keep asking for approval when a skill runs?
 
-The `context-handoff` context meter sums input tokens, cache creation tokens, cache read tokens, and output tokens for the newest main-conversation request recorded in the local Claude Code transcript. It reads local transcript data and makes no model call.
+These skills do not pre-approve any tools, so your normal Claude Code permission settings apply to every command. In addition, `cloudflare` tells Claude to ask you before each write, and `asc-submit` before it submits or cancels a review submission. `web-security-audit` is read-only and tells Claude never to change DNS, CDN, or server configuration.
+
+### Is it safe to install skills from GitHub, and how do I check them first?
+
+A skill can tell Claude to run commands, so no skill is safe just because it is public, including these. Before installing, read each `SKILL.md`, the [web motion guide](skills/design-quality/references/web-motion.md), and the one script, [context_usage.py](skills/context-handoff/context_usage.py).
+
+### What does a skill need to run?
+
+It depends on the skill: `design-quality` needs nothing extra, while `asc-submit` and `cloudflare` need API credentials. See [Requirements](#requirements) for the tools and keys of each skill.
 
 ### Does cloudflare store my API token?
 
@@ -130,7 +143,7 @@ The `cloudflare` skill's optional setup command stores your Cloudflare API token
 
 ### Can I use these skills with other agents?
 
-The `SKILL.md` instructions can be adapted for other agents, but automatic skill selection and `/skill-name` invocation depend on the agent's support. The context meter specifically depends on Claude Code's local transcript format.
+The `SKILL.md` instructions can be adapted for other agents, but automatic skill selection and `/skill-name` invocation depend on the agent's support. The context meter in `context-handoff` works only with Claude Code because it reads the token counts of the newest request from the local Claude Code transcript.
 
 ## Contributing
 
@@ -139,3 +152,5 @@ Open an issue or pull request with a focused change, its reason, and steps to ve
 ## License
 
 Licensed under the [MIT License](LICENSE).
+
+This is an independent project, not affiliated with or endorsed by Anthropic, Apple or Cloudflare; their names are trademarks of their owners.
