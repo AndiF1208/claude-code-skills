@@ -6,10 +6,10 @@
 This repository is a collection of five skills for Claude Code that provide reusable workflows for developers who ship apps and websites, so you don't have to explain the same steps in every session. It includes an App Store Connect skill for Claude Code for submitting app versions together with their In-App Purchases, plus skills for website security audits, Cloudflare configuration, context handoff between conversations, and visual design.
 
 ~~~bash
-git clone https://github.com/AndiF1208/claude-code-skills.git && mkdir -p "$HOME/.claude/skills" && cp -R claude-code-skills/skills/* "$HOME/.claude/skills/"
+git clone https://github.com/AndiF1208/claude-code-skills.git && mkdir -p "$HOME/.claude/skills" && for s in claude-code-skills/skills/*; do t="$HOME/.claude/skills/${s##*/}"; if [ -e "$t" ]; then echo "Skipped, already exists: $t"; else cp -R "$s" "$t"; fi; done
 ~~~
 
-This installs all five skills for every project and overwrites files of installed skills with the same name; to install for one project or only one skill, see [Install](#install).
+This installs all five skills for every project. It skips and names any skill folder that already exists; to install for one project or only one skill, or to update, see [Install](#install).
 
 ## Skills
 
@@ -27,7 +27,7 @@ The `asc-submit` workflow covers Guideline 2.1(b) missing IAPs, `MISSING_METADAT
 
 ## Install
 
-These commands are for macOS and Linux. Copy complete skill folders so their instructions and supporting files stay together. `cp -R` overwrites files in an existing skill folder of the same name, so back up or rename any skill you already have with that name first.
+These commands are for macOS and Linux. Copy complete skill folders so their instructions and supporting files stay together. An existing skill folder of the same name is left untouched and named in the output. To replace its files, see [Update installed skills](#4-update-installed-skills).
 
 ### 1. Clone the repository
 
@@ -46,7 +46,10 @@ Install the skills in your personal Claude Code skills directory:
 
 ~~~bash
 mkdir -p "$HOME/.claude/skills"
-cp -R skills/* "$HOME/.claude/skills/"
+for s in skills/*; do
+  t="$HOME/.claude/skills/${s##*/}"
+  if [ -e "$t" ]; then echo "Skipped, already exists: $t"; else cp -R "$s" "$t"; fi
+done
 ~~~
 
 #### B. All skills for one project
@@ -55,7 +58,10 @@ Install the skills in `<project>/.claude/skills/`. Replace `/path/to/project` wi
 
 ~~~bash
 mkdir -p "/path/to/project/.claude/skills"
-cp -R skills/* "/path/to/project/.claude/skills/"
+for s in skills/*; do
+  t="/path/to/project/.claude/skills/${s##*/}"
+  if [ -e "$t" ]; then echo "Skipped, already exists: $t"; else cp -R "$s" "$t"; fi
+done
 ~~~
 
 #### C. One skill only
@@ -64,14 +70,28 @@ For example, install only `context-handoff` for every project:
 
 ~~~bash
 mkdir -p "$HOME/.claude/skills"
-cp -R skills/context-handoff "$HOME/.claude/skills/"
+for s in skills/context-handoff; do
+  t="$HOME/.claude/skills/${s##*/}"
+  if [ -e "$t" ]; then echo "Skipped, already exists: $t"; else cp -R "$s" "$t"; fi
+done
 ~~~
 
-Replace `context-handoff` with any skill name from the table. To install that skill for one project, replace `$HOME/.claude/skills` with `/path/to/project/.claude/skills` in both commands.
+Replace `context-handoff` with any skill name from the table. To install that skill for one project, replace `$HOME/.claude/skills` with `/path/to/project/.claude/skills` in both places.
 
 ### 3. Check that the skills are available
 
 Claude Code usually detects new skill folders automatically. If a skill does not appear, run `/reload-skills`.
+
+### 4. Update installed skills
+
+This step overwrites installed skill files, including your edits, so back up edited files first. From the cloned repository directory:
+
+~~~bash
+git pull
+cp -R skills/* "$HOME/.claude/skills/"
+~~~
+
+For one skill, replace `skills/*` with its folder, for example `skills/context-handoff`. For one project, use `/path/to/project/.claude/skills/` as the target.
 
 ## Usage
 

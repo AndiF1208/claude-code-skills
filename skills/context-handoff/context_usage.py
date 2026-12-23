@@ -11,14 +11,13 @@ import os
 import sys
 import uuid
 
-TAIL_BYTES = 2 * 1024 * 1024
 USAGE_KEYS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
 
 
 def transcript_path(session_id):
     session_id = str(uuid.UUID(session_id))  # a session id is a UUID; anything else is rejected
     root = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
-    matches = glob.glob(os.path.join(root, "projects", "*", session_id + ".jsonl"))
+    matches = glob.glob(os.path.join(glob.escape(root), "projects", "*", session_id + ".jsonl"))
     if len(matches) != 1:
         raise ValueError("CONTEXT_TRANSCRIPT_NOT_FOUND")
     return matches[0]
@@ -33,19 +32,14 @@ def used_tokens(path):
     never reported in place of the newest one.
     """
     with open(path, "rb") as stream:
-        stream.seek(0, os.SEEK_END)
-        start = max(0, stream.tell() - TAIL_BYTES - 1)
-        stream.seek(start)
-        lines = stream.read().split(b"\n")
-    if start:
-        del lines[0]  # the byte before the tail decides: a newline leaves an empty piece, else a partial row
+        lines = stream.readlines()
     for raw in reversed(lines):
         if not raw.strip():
-            continue  # an empty line; there is always one after the final newline
+            continue  # an empty line
         try:
             row = json.loads(raw)
-        except ValueError:
-            row = None  # cut off or damaged
+        except (ValueError, RecursionError):
+            row = None  # cut off, damaged or nested too deeply
         if not isinstance(row, dict):
             raise ValueError("CONTEXT_ROW_UNREADABLE")  # it may hide a newer reading
         row_type = row.get("type")

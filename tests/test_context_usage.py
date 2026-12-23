@@ -1,3 +1,4 @@
+import fnmatch
 import io
 import json
 import os
@@ -51,16 +52,19 @@ class UsedTokensTest(unittest.TestCase):
     def test_no_assistant_row(self):
         self.assertCode("CONTEXT_SAMPLE_NOT_FOUND", transcript({"type": "user", "message": {"content": "hi"}}))
 
-    def test_row_starting_exactly_at_tail_boundary_is_kept(self):
-        newest = transcript(assistant())
-        data = transcript(assistant({**USAGE, "input_tokens": 1})) + newest
-        with mock.patch.object(context_usage, "TAIL_BYTES", len(newest)):
-            self.assertEqual(self.used(data), 65)
+    def test_newest_reading_before_a_large_row(self):
+        large = {"type": "user", "message": {"content": "x" * (2 * 1024 * 1024 + 1)}}
+        self.assertEqual(self.used(transcript(assistant(), large)), 65)
 
-    def test_partial_row_at_tail_start_is_dropped(self):
-        data = transcript(assistant(), {"type": "user", "message": {"content": "hi"}})
-        with mock.patch.object(context_usage, "TAIL_BYTES", len(data) - 5):
-            self.assertCode("CONTEXT_SAMPLE_NOT_FOUND", data)
+    def test_deeply_nested_row_gives_no_reading(self):
+        self.assertCode("CONTEXT_ROW_UNREADABLE", transcript(assistant(), "[" * 200000 + "]" * 200000))
+
+    def test_config_root_is_not_a_pattern(self):
+        name = "/projects/p/12345678-1234-1234-1234-123456789abc.jsonl"
+        paths = ["/cfg1" + name, "/cfg[1]" + name]
+        with mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR="/cfg[1]"), \
+                mock.patch("glob.glob", lambda pattern: fnmatch.filter(paths, pattern)):
+            self.assertEqual(context_usage.transcript_path(name[-42:-6]), paths[1])
 
     def test_session_id_must_be_a_uuid(self):
         with self.assertRaises(ValueError):

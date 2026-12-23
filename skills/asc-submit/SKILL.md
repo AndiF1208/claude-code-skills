@@ -34,7 +34,8 @@ rejection can be resubmitted with the same build; skip to section 2.
 - **macOS:** raise `CFBundleVersion`, build the signed `.pkg`, then
   `xcrun altool --upload-package <pkg> --type macos --apiKey $ASC_KEY_ID --apiIssuer $ASC_ISSUER_ID --apple-id <app id> --bundle-id <bundle id> --bundle-version <N> --bundle-short-version-string <X.Y.Z>`.
 - Poll `GET /v1/builds?filter[app]=<app id>&filter[version]=<N>&filter[preReleaseVersion.version]=<X.Y.Z>&filter[preReleaseVersion.platform]=IOS`
-  (or `MAC_OS`) until `processingState` is `VALID` before attaching it.
+  (or `MAC_OS`) until `processingState` is `VALID` before attaching it. On `FAILED` or `INVALID`,
+  stop and report it.
 
 ## 2. Version prerequisites
 
@@ -59,8 +60,7 @@ drafts the build does not offer can stay out. One product left in
 rejection ("In-App Purchase products have not been submitted").
 
 Never build a partial cart by hand. Run this sequence and stop on the first error.
-Show the user the version, products, prices and release type, and cancel (step 5) or
-submit (step 9) only after they confirm:
+Cancel (step 5) or submit (step 9, API or web interface) only after the user confirms:
 
 1. Find the single editable `appStoreVersion` of the target platform and version string
    (`GET /v1/apps/<id>/appStoreVersions?filter[platform]=IOS&filter[versionString]=<X.Y.Z>`,
@@ -68,35 +68,40 @@ submit (step 9) only after they confirm:
    `METADATA_REJECTED`). If there is not exactly one, stop.
 2. If you uploaded a new binary, attach that `VALID` build:
    `PATCH /v1/appStoreVersions/<id>/relationships/build`, then read it back. For a
-   metadata-only resubmission keep the build that is already attached.
-3. List the products the build offers: `GET /v1/apps/<id>/inAppPurchasesV2` and every
-   `subscriptionGroup` with its `subscriptions` (paginate). For each product and group,
-   resolve its editable draft version (read its versions; create one if none is
-   editable) and use these version IDs for localizations, screenshots and review items.
+   metadata-only resubmission keep the build that is already attached. Decide the
+   release type and set it on the version (`releaseType`: `MANUAL`, `AFTER_APPROVAL` or
+   `SCHEDULED` with `earliestReleaseDate`).
+3. Match the product IDs the build offers (from its code) against `productId` in
+   `GET /v1/apps/<id>/inAppPurchasesV2` and every `subscriptionGroup` with its
+   `subscriptions` (paginate). If one is missing there, stop. Leave products that are
+   already approved or in review as they are. For each other product, and its group where
+   5.5 applies, resolve the editable draft version (read its versions; create one if none
+   is editable) and use these version IDs for localizations, screenshots and review items.
    Any product in `MISSING_METADATA` or another non-submittable state → fix it
    (sections 4–6) first.
 4. **First item of each type** (consumable, non-consumable, auto-renewable or
    non-renewing subscription): Apple requires it to be submitted together with a new
-   app version in App Store Connect. Select it on the version page in the App Store
-   Connect web interface and submit there; do not use steps 5–9 for it.
+   app version in App Store Connect. After step 5, select it and the other drafts
+   from step 3 on the version page in the App Store Connect web interface and add the
+   version for review there instead of steps 6 and 7. Do step 8 before you submit there.
 5. **Existing submission in `UNRESOLVED_ISSUES`** that contains this version: read its
    items and compare them with the list in step 7. You can't add items to it, and a
-   removed item can't be added back. If nothing is missing, fix the rejected items (or
-   remove those you no longer want to submit), keep the accepted ones and resubmit that
-   same submission (step 9); if you only removed items, there is nothing to resubmit. If
-   an item is missing, cancel the submission (`PATCH /v1/reviewSubmissions/<id>` with
-   `canceled: true`) and continue with step 6, adding the full list.
+   removed item can't be added back. If nothing is missing, fix the rejected items
+   (remove one only if the build no longer offers it), keep the accepted ones and resubmit
+   that same submission (steps 8 and 9); if you only removed items, there is nothing to
+   resubmit. If an item is missing, cancel the submission
+   (`PATCH /v1/reviewSubmissions/<id>` with `canceled: true`), repeat step 3 and continue
+   with step 6, adding the full list.
 6. Otherwise create a `reviewSubmission` (`POST /v1/reviewSubmissions`, platform `IOS`
    or `MAC_OS`).
 7. Add one `reviewSubmissionItem` per piece (`POST /v1/reviewSubmissionItems` with the
-   `reviewSubmission` relationship plus one item relationship): the app version, the
-   draft version of every ready product the build offers and, where needed, the
-   subscription group version (5.5).
-8. Read the items back and compare them with the expected list by ID.
-9. Submit: `PATCH /v1/reviewSubmissions/<id>` with `submitted: true`.
-
-Decide the release type before step 9 and set it on the version
-(`releaseType`: `MANUAL`, `AFTER_APPROVAL` or `SCHEDULED` with `earliestReleaseDate`).
+   `reviewSubmission` relationship plus one item relationship): the app version and
+   every draft version from step 3, including the subscription group version where 5.5
+   applies.
+8. Read the items back and compare them with the expected list by ID. Show the user the
+   version, products, prices and release type and wait for their confirmation.
+9. Submit: `PATCH /v1/reviewSubmissions/<id>` with `submitted: true`, or in the
+   web interface for step 4.
 
 ## 4. IAP metadata (why an IAP is MISSING_METADATA)
 
@@ -145,7 +150,8 @@ Upload flow for both: reserve (POST with `fileName`, `fileSize`) → for each
 `uploadOperations` entry, send the bytes from its `offset` and `length` to its `url`
 with its `method` and headers → commit with `PATCH` and `uploaded: true` (the review
 screenshot commit also takes `sourceFileChecksum`, the MD5) → poll
-`assetDeliveryState` until `COMPLETE`.
+`assetDeliveryState` until `COMPLETE` (review screenshot) or `state` until
+`PREPARE_FOR_SUBMISSION` (promo image). On `FAILED`, stop and report it.
 
 **`IMAGE_INCORRECT_DIMENSIONS` on a correctly sized screenshot usually means the wrong
 slot, not the wrong size.** Read the asset back (type, ID, error details) before retrying

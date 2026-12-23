@@ -26,11 +26,12 @@ Read token permissions: Account → Audit Logs Read; Zone → Zone Read, Zone Se
 DNS Read; resources: all zones.
 
 Never use `curl -v` or `--trace`: the `Authorization` header would end up in the output.
-The helper passes the header on stdin, so the token never appears in the process list
-(`printf` is a shell builtin). Keep shell tracing (`set -x`) off.
+The helper passes the header on stdin (`printf` is a shell builtin), and `typeset +x`
+unexports both tokens, so `curl` never inherits them. Keep shell tracing (`set -x`) off.
 
 ```bash
 API=https://api.cloudflare.com/client/v4
+typeset +x CF_TOKEN CF_WRITE
 cf() { printf 'Authorization: Bearer %s\n' "$CF_TOKEN" | curl -s -H @- "$API$1"; }
 ```
 

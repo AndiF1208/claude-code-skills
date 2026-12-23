@@ -23,21 +23,28 @@ anyone can skip the WAF and rate limits.
 ```python
 import hashlib, subprocess
 
-def digest(*args):
-    data = subprocess.check_output(["curl", "-sS", "-w", "%{http_code}", *args])
-    if len(data) <= 3 or data[-3:] != b"200":
+def probe(*args):
+    data = subprocess.check_output(["curl", "-sS", "-w", "\n%{http_code} %{remote_ip}", *args])
+    body, _, meta = data.rpartition(b"\n")
+    code, ip = meta.decode().split()
+    if not body or code != "200":
         raise SystemExit("Failed measurement")
-    return hashlib.sha256(data[:-3]).hexdigest()
+    return hashlib.sha256(body).hexdigest(), ip
 
-url = "https://example.com/"
-print(digest(url), digest("-k", "--resolve", "example.com:443:203.0.113.10", url))
+url, origin = "https://example.com/", "203.0.113.10"
+public, _ = probe(url)
+direct, ip = probe("-k", "--noproxy", "*", "--resolve", f"example.com:443:{origin}", url)
+if ip != origin:
+    raise SystemExit("Failed measurement: origin not reached")
+print(public, direct)
 ```
 
-Compare hashes only when both status codes are 200 and both bodies are non-empty; a
-failed request or an error page is a failed measurement, not a finding. A 200 from the
-origin whose body matches the public page (same hash, or the same page when the content
-is dynamic) is a finding. Fix: allow only the CDN's IP ranges at the
-origin, or use authenticated origin pulls or a tunnel.
+Compare hashes only when both status codes are 200, both bodies are non-empty and the
+second request connected to the origin IP itself, not to a proxy; a failed request or an
+error page is a failed measurement, not a finding. A 200 from the origin whose body
+matches the public page (same hash, or the same page when the content is dynamic) is a
+finding. Fix: allow only the CDN's IP ranges at the origin, or use
+authenticated origin pulls or a tunnel.
 
 ### 2. ORIGIN_LEAK_VIA_SIBLING (HIGH)
 
@@ -64,23 +71,37 @@ protection (such as domain verification) blocks claiming it.
 
 ### 4. EXPOSED_PATH (HIGH)
 
-```bash
-for p in /.git/config /.env /backup.zip /db.sql /wp-config.php.bak; do
-  printf '%s ' "$p"; curl -s -o /dev/null -w '%{http_code} %{content_type}\n' "https://example.com$p"
-done
+Single-page apps answer every path with `index.html` and status 200, so judge status,
+content type and body from the same response. Print only the result, never the body:
+
+```python
+import re, subprocess
+
+evidence = {
+    "/.git/config": rb"^\s*\[core\]",
+    "/.env": rb"^(export )?[A-Z0-9_]*(SECRET|PASSWORD|TOKEN|API_?KEY|PRIVATE_KEY)[A-Z0-9_]*="
+             rb"|(^(export )?[A-Z_][A-Z0-9_]*=[\s\S]*?){2}",
+    "/backup.zip": rb"\APK\x03\x04",
+    "/db.sql": rb"^(CREATE TABLE|INSERT INTO) ",
+    "/wp-config.php.bak": rb"^\s*define\(\s*['\"]DB_",
+}
+for path, pattern in evidence.items():
+    r = subprocess.run(["curl", "-sS", "-w", "\n%{http_code} %{content_type}",
+                        "https://example.com" + path], stdout=subprocess.PIPE)
+    body, _, meta = r.stdout.rpartition(b"\n")
+    result = "unclassified"
+    if r.returncode == 0 and meta[:3] in (b"401", b"403", b"404", b"410"):
+        result = "not served"
+    elif r.returncode == 0 and meta[:3] == b"200":
+        if re.search(pattern, body, re.M) and not re.match(rb"\s*<[^?]", body):
+            result = "EXPOSED"
+        elif b"text/html" in meta:
+            result = "HTML page, not the file"
+    print(path, meta.decode(), result)
 ```
 
-Single-page apps answer every path with `index.html` and status 200. For each 200,
-classify the body locally without printing it, so no secret enters the output:
-
-```bash
-curl -sS "https://example.com/.git/config" | grep -qE '^\[core\]|^(export )?[A-Z_][A-Z0-9_]*=' \
-  && echo '/.git/config EXPOSED'
-```
-
-Count a path as exposed only when the body is the file itself (for example `[core]` in `.git/config`
-or `KEY=` lines in `.env`), not the app shell. Report a failed request, or a 200 that is
-not HTML and does not match, as unclassified, not as clean.
+Only `EXPOSED` is a finding. Report `unclassified` (a failed request, another status, or a
+200 that is neither HTML nor a match) as such, not as clean.
 
 ### 5. CERT_EXPIRED / CERT_EXPIRING (HIGH / MEDIUM)
 
@@ -137,17 +158,28 @@ A version number (for example `nginx/1.25.3`, `PHP/8.2.1`) is a finding.
 
 ## Drift
 
-Save the raw results of each run as JSON, one object per domain (status codes, headers,
-certificate end date, DNS answers), in a directory outside any repository, for example
-`~/web-audit/<date>.json`. Redact cookies, tokens and other secrets from headers before
-saving. Compare with the last accepted run. Validate both files first: `jq -e` exits
-non-zero on invalid JSON, on an empty file and on an empty record set, so an empty diff
-can be trusted only after both checks pass:
+Save each run as JSON in a directory outside any repository, for example
+`~/web-audit/<date>.json`: one object per domain with these fields, `null` for an absent
+header. Full headers would report every new `Date` or request ID as drift.
+
+```json
+{"example.com": {"status": 200, "hsts": "max-age=31536000", "csp": null,
+  "server": "cloudflare", "x_powered_by": null, "cert_end": "Mar 31 12:00:00 2026 GMT",
+  "dns": ["A 203.0.113.20", "TXT v=spf1 -all"]}}
+```
+
+Compare with the last accepted run. The filter sorts DNS answers, ignores CSP nonces and
+rejects anything but such records; trust an empty diff only if both `jq -e` checks pass:
 
 ```bash
 B=~/web-audit/baseline.json; N=~/web-audit/2026-01-31.json
-jq -e 'length > 0' "$B" >/dev/null && jq -e 'length > 0' "$N" >/dev/null \
-  && diff <(jq -S . "$B") <(jq -S . "$N")
+F='["status","hsts","csp","server","x_powered_by","cert_end","dns"] as $k
+  | if type == "object" and length > 0 and all(.[]; type == "object" and $k - keys == [])
+    then map_values(with_entries(select(.key | IN($k[]))) | .dns |= sort
+      | (.csp | strings) |= gsub("nonce-[^ ;]+"; "nonce"))
+    else error("not a run record") end'
+jq -e "$F" "$B" >/dev/null && jq -e "$F" "$N" >/dev/null \
+  && diff <(jq -S "$F" "$B") <(jq -S "$F" "$N")
 ```
 
 Any difference is reported as `[DRIFT]`, even when it breaks no rule (HSTS removed,
